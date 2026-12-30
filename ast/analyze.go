@@ -17,35 +17,58 @@ func Parse(file, src string) (*Module, error) {
 
 // Analyze turns the forms of one source file into a module.
 func Analyze(file string, forms []form.Form) (*Module, error) {
+	m, errs := analyze(file, forms, false)
+	if len(errs) > 0 {
+		return nil, errs[0]
+	}
+	return m, nil
+}
+
+// AnalyzeAll is Analyze, going on after a statement that is wrong: it
+// returns the module made of the statements that are right, and the first
+// mistake of each of the others. The module is nil when its first line is
+// not (module name).
+func AnalyzeAll(file string, forms []form.Form) (*Module, []error) {
+	return analyze(file, forms, true)
+}
+
+func analyze(file string, forms []form.Form, all bool) (*Module, []error) {
 	if len(forms) == 0 {
-		return nil, form.Errorf(form.Pos{File: file, Line: 1, Col: 1}, "a program starts with (module name)")
+		return nil, one(form.Errorf(form.Pos{File: file, Line: 1, Col: 1}, "a program starts with (module name)"))
 	}
 	head, args, ok := special(forms[0])
 	if !ok || head != "module" {
-		return nil, form.Errorf(forms[0].Pos(), "a program starts with (module name), found %s", brief(forms[0]))
+		return nil, one(form.Errorf(forms[0].Pos(), "a program starts with (module name), found %s", brief(forms[0])))
 	}
 	m := &Module{Pos: forms[0].Pos()}
 	if len(args) < 1 || len(args) > 2 {
-		return nil, form.Errorf(m.Pos, "module takes a name and an optional alias: (module com.example.app app)")
+		return nil, one(form.Errorf(m.Pos, "module takes a name and an optional alias: (module com.example.app app)"))
 	}
 	var err error
+	var errs []error
 	if m.Name, err = plainName(args[0], "a module name"); err != nil {
-		return nil, err
+		return nil, one(err)
 	}
 	if len(args) == 2 {
 		if m.Alias, err = plainName(args[1], "a module alias"); err != nil {
-			return nil, err
+			return nil, one(err)
 		}
 	}
 	for _, f := range forms[1:] {
 		s, err := statement(f)
 		if err != nil {
-			return nil, err
+			errs = append(errs, err)
+			if !all {
+				return nil, errs
+			}
+			continue
 		}
 		m.Stmts = append(m.Stmts, s)
 	}
-	return m, nil
+	return m, errs
 }
+
+func one(err error) []error { return []error{err} }
 
 // special reports the leading name of a list and the forms after it.
 func special(f form.Form) (string, []form.Form, bool) {
@@ -541,6 +564,8 @@ func contract(pos form.Pos, args []form.Form) (Expr, error) {
 			e.Output = Param{Pos: s.At, Name: s.Name, Type: s.Type}
 		case "examples":
 			e.Examples, err = expr(v)
+		case "requires":
+			e.Requires, err = conditions(v, "requires")
 		case "constraints":
 			e.Constraints, err = conditions(v, "constraints")
 		case "properties":
@@ -559,7 +584,7 @@ func contract(pos form.Pos, args []form.Form) (Expr, error) {
 			}
 			e.Objective = &Objective{Pos: v.Pos(), Metric: metric}
 		default:
-			err = form.Errorf(k.At, "a contract has :inputs, :output, :examples, :constraints, :properties and :objective, not :%s", k.Name)
+			err = form.Errorf(k.At, "a contract has :inputs, :output, :requires, :examples, :constraints, :properties and :objective, not :%s", k.Name)
 		}
 		if err != nil {
 			return nil, err

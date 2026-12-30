@@ -241,6 +241,7 @@ func TestErrors(t *testing.T) {
 		{`(module m) (run (contract { :inputs [] :output r:int64 :extra 1 }))`, "not :extra"},
 		{`(module m) (run (contract { :inputs [] :output r:int64 :constraints (a) }))`, "go in [ ]"},
 		{`(module m) (run (contract { :inputs [] :output r:int64 :properties 5 }))`, "go in [ ]"},
+		{`(module m) (run (contract { :inputs [n:int64] :output r:int64 :requires (gt n 0) }))`, ":requires go in [ ]"},
 		{`(module m) (run (contract { :inputs [] :output r:int64 :objective (maximize calls) }))`, "(minimize calls)"},
 		{`(module m) (run (contract { :inputs [] :output r:int64 :objective (minimize time) }))`, "not time"},
 		{`(module m) (subscribe events)`, "subscribe takes"},

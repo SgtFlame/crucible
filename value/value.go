@@ -236,6 +236,7 @@ func ToForm(v Value) (form.Form, error) {
 type Builtin struct {
 	Name string
 	Fn   func(args []Value) (Value, error)
+	Doc  Doc
 }
 
 func (*Builtin) Type() string     { return "function" }

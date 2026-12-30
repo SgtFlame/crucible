@@ -30,6 +30,9 @@ type Interp struct {
 	records []*recording // one for each trace-run in progress
 	depth   int
 	ctx     context.Context
+	budget  Budget
+	used    Usage
+	halted  error // set once the run has been stopped for good
 }
 
 // Option changes how an Interp runs.
@@ -66,6 +69,8 @@ func (in *Interp) Run(ctx context.Context, m *ast.Module) (value.Value, error) {
 	in.ctx = ctx
 	in.depth = 0
 	in.records = nil
+	in.used = Usage{}
+	in.halted = nil
 	var result value.Value = value.Nil{}
 	for _, s := range m.Stmts {
 		switch s := s.(type) {
@@ -150,7 +155,7 @@ func (in *Interp) eval(e ast.Expr, env *Env) (value.Value, error) {
 	case *ast.Quote:
 		return value.FromForm(e.Form), nil
 	case *ast.TraceRun:
-		return in.traceRun(e, env), nil
+		return in.traceRun(e, env)
 	case *ast.Name:
 		return in.lookup(e, env)
 	case *ast.Ref:
@@ -246,7 +251,7 @@ func (in *Interp) eval(e ast.Expr, env *Env) (value.Value, error) {
 			}
 			m.Set(entry.Key, v)
 		}
-		return m, nil
+		return m, in.made(e.Pos, m)
 	case *ast.VectorLit:
 		l := &value.List{Items: make([]value.Value, len(e.Items))}
 		for i, it := range e.Items {
@@ -256,7 +261,7 @@ func (in *Interp) eval(e ast.Expr, env *Env) (value.Value, error) {
 			}
 			l.Items[i] = v
 		}
-		return l, nil
+		return l, in.made(e.Pos, l)
 	case *ast.TypeDecl:
 		return nil, form.Errorf(e.Pos, "a type needs a name: (def Point:type (type [x:int32 y:int32]))")
 	}
@@ -330,10 +335,8 @@ func (in *Interp) lookup(n *ast.Name, env *Env) (value.Value, error) {
 
 // apply calls fn with args.
 func (in *Interp) apply(pos form.Pos, fn value.Value, args []value.Value) (value.Value, error) {
-	if in.ctx != nil {
-		if err := in.ctx.Err(); err != nil {
-			return nil, form.Errorf(pos, "stopped: %v", err)
-		}
+	if err := in.step(pos); err != nil {
+		return nil, err
 	}
 	if in.depth >= MaxDepth {
 		return nil, form.Errorf(pos, "calls are nested more than %d deep: is a function calling itself without end?", MaxDepth)
@@ -355,6 +358,12 @@ func (in *Interp) apply(pos form.Pos, fn value.Value, args []value.Value) (value
 		return nil, form.Errorf(pos, "%s (%s) cannot be called", value.Repr(fn), fn.Type())
 	}
 	err = wrap(pos, err)
+	if err == nil {
+		err = in.made(pos, out)
+	}
+	if in.halted != nil {
+		return nil, in.halted
+	}
 	if in.trace != nil {
 		in.traceCall(name, args, out, err)
 	}

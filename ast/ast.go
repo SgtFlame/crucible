@@ -159,7 +159,8 @@ type (
 		Pos         form.Pos
 		Inputs      []Param
 		Output      Param
-		Examples    Expr // a list of maps, or nil
+		Requires    []Condition // over the inputs alone: what the contract accepts
+		Examples    Expr        // a list of maps, or nil
 		Constraints []Condition
 		Properties  []Condition
 		Objective   *Objective

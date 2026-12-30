@@ -23,7 +23,12 @@ Each of these is in the [language guide](language-guide.md) with a program that 
 - Goal Contracts: a signature, examples, constraints, properties tested on made-up inputs, and an objective; `check` reports on a candidate with the trace of each failure, and `choose` picks the cheapest candidate that passes.
 - Errors that name the file, line and column, and never a crash: a broken program gets an error, and calls nested too deep are stopped.
 - A trace of every call and its result (`-trace`, or `crucible.WithTrace`).
-- A command, `cmd/crucible`, that runs a file.
+- A command, `cmd/crucible`, that runs a file, lists every mistake in one (`-check`), formats one (`-format`) and lists the built-in functions (`-builtins`).
+- A budget for a run: a limit of steps and of memory, the same on every run, that code under test cannot catch (`crucible.WithBudget`).
+- Every mistake of a text at once, without running it (`crucible.Check`).
+- Every built-in function describing itself, to Go (`crucible.Builtins`) and to a program (`describe`).
+- Source read without losing comments or layout, changed one form at a time (`form.ReadFile`), and a formatter (`form.Format`).
+- What a contract requires of its inputs (`:requires`), and made-up inputs for maps, keywords and declared types.
 
 ## Started, not finished
 
@@ -33,7 +38,7 @@ Each of these is in the [language guide](language-guide.md) with a program that 
 | Modules | The path and alias are read. A module cannot import another by name. One `Interpreter` can run several modules in turn, and each sees what the earlier ones defined. |
 | Introspection | A program can read, take apart, build and evaluate code. Of the paper's API, `get-definition` and `list-definitions` are there. `lookup-concept` (search by meaning), `get-symbol`, `list-codesets` and `is-subtype?` are not, and nothing can replace a definition, which the design does through transactions. |
 | `trace-run` | Returns calls, arguments, results and errors. It does not yet record timing, or the values bound by `let`, and there is no `query` over a trace beyond the list functions. |
-| Goal Contracts | Built as above. Missing: preconditions on the inputs (every made-up input is treated as valid), objectives other than `calls`, made-up inputs for maps, records and inputs declared `any`, shrinking a failing input to a small one, and contracts that compose (one's output meeting the next one's inputs). |
+| Goal Contracts | Built as above. Missing: objectives other than `calls`, made-up inputs for inputs declared `any`, shrinking a failing input to a small one, and contracts that compose (one's output meeting the next one's inputs). |
 | `int32` | Checked for range where declared. The value itself is held as 64 bits. |
 | Types | A type's members are checked. `timestamp` and other types the paper uses are not there. |
 
@@ -82,7 +87,7 @@ These are in the paper and have no code here yet.
 This is a suggestion, not a plan anyone has agreed to.
 
 1. CodeSets as branches: define a candidate in a scratch set, check it against a contract, keep or discard it. This is the step that lets a checked candidate replace a definition.
-2. Preconditions on a contract, and contracts that compose.
+2. Contracts that compose.
 3. The repair loop in Crucible itself: given a contract and a way to propose candidates, propose, check, hand the failure's trace back, repeat. With a stand-in proposer this can be built and tested before Muse exists.
 4. The Knowledge Base.
 5. Muse as the proposer.

@@ -21,7 +21,7 @@ go run ./cmd/crucible -trace examples/factorial.cru
 go test ./...
 ```
 
-From Go, `crucible.Run(ctx, name, source)` returns the printed result, and `crucible.New()` gives an interpreter that keeps definitions between modules.
+From Go, `crucible.Run(ctx, name, source)` returns the printed result, and `crucible.New()` gives an interpreter that keeps definitions between modules. For a program that is embedded in another: `crucible.WithBudget` limits a run, `crucible.Check` lists every mistake of a text without running it, `crucible.Builtins` describes every built-in function, and `form.ReadFile` and `form.Format` change and lay out source without losing its comments.
 
 ## Documentation
 
@@ -36,15 +36,15 @@ Each package uses only the ones above it.
 
 | Package | Holds |
 |---|---|
-| `form` | Source as data: the reader that turns text into lists, vectors, maps and atoms with their positions, and the printer that turns them back. |
+| `form` | Source as data: the reader that turns text into lists, vectors, maps and atoms with their positions, and the printer that turns them back. `File` keeps comments and layout and changes one form at a time; `Format` is the standard layout. |
 | `ast` | The meaning of forms: a module of statements and expressions, and the errors for a `let`, `flow` or `type` that is not shaped right. |
 | `value` | What a program computes with: numbers, strings, lists, maps, records, code. |
 | `builtins` | The functions every program starts with. A built-in is a plain Go function over values. |
-| `interp` | The check that runs before a program (undefined names and types), the evaluator, flows, types and actions, type enforcement, tracing. |
-| `crucible` (the root) | `Run` and `Interpreter`, the entry points. |
-| `cmd/crucible` | The command that runs a file. |
+| `interp` | The check that runs before a program (undefined names and types), the evaluator, flows, types and actions, type enforcement, tracing, the budget of a run, contracts. |
+| `crucible` (the root) | `Run`, `Interpreter`, `Check` and `Builtins`, the entry points. |
+| `cmd/crucible` | The command that runs, checks and formats a file. |
 
-To add a built-in function, write it in `builtins/builtins.go` and list it in `All`. To add a special form, give it a node in `ast/ast.go`, read it in `ast/analyze.go`, check it in `interp/check.go` and evaluate it in `interp/interp.go`.
+To add a built-in function, write it in `builtins/`, list it in `All`, and describe it in `builtins/docs.go`: a test fails for one with no description. To add a special form, give it a node in `ast/ast.go`, read it in `ast/analyze.go`, check it in `interp/check.go` and evaluate it in `interp/interp.go`.
 
 ## Tests
 
