@@ -1,0 +1,12 @@
+; => { :c 5.000000 }
+; A flow: named, typed inputs, a graph that does the work, named outputs.
+(module examples.hypotenuse)
+
+(def square:function (fn int64 [n:int64] (mul n n)))
+
+(def hyp:flow (flow {
+  :inputs  [a:int64 b:int64]
+  :graph   (sqrt (add (square a) (square b)))
+  :outputs [:c:float64 (:graph)] }))
+
+(run hyp { :a 3 :b 4 })

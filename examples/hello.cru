@@ -1,0 +1,4 @@
+; => 3
+; The smallest program: a module line and one thing to run.
+(module examples.hello)
+(run (add 1 2))

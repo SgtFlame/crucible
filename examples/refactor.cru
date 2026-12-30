@@ -1,0 +1,12 @@
+; => [(fn int64 [w:int64 h:int64] (add w h)) 7]
+; Code as data: read a definition, build a variant of it, run the variant.
+(module examples.refactor)
+
+(def area:function (fn int64 [w:int64 h:int64] (mul w h)))
+
+(run (let [definition:form (get-definition "area")  ; (def area:function (fn int64 [w:int64 h:int64] (mul w h)))
+           function:form   (nth definition 2)       ; (fn int64 [w:int64 h:int64] (mul w h))
+           body:form       (nth function 3)         ; (mul w h)
+           variant:form    (code (quote fn) (nth function 1) (nth function 2)
+                                 (concat (code (quote add)) (rest body)))]
+       [variant ((eval variant) 3 4)]))

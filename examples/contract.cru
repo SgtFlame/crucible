@@ -1,0 +1,20 @@
+; => [true 2 2 ["expected [1 2 3], got [3 1 2]" "(eq output (sort input)) is false"]]
+; A Goal Contract: the paper's sort-list, three candidates, and the verdict.
+(module examples.contract)
+
+(def sorted:contract (contract {
+  :inputs      [input:list[int64]]
+  :output      output:list[int64]
+  :examples    [{ :input [3 1 2] :output [1 2 3] }]
+  :constraints [(eq (len output) (len input))]
+  :properties  [(eq output (sort input))]
+  :objective   (minimize calls) }))
+
+(def wrong:function      (fn list [int64] [l:list[int64]] l))
+(def roundabout:function (fn list [int64] [l:list[int64]] (sort (reverse (reverse l)))))
+(def direct:function     (fn list [int64] [l:list[int64]] (sort l)))
+
+(run (let [choice:map (choose sorted [wrong roundabout direct])
+           first-report:map (first choice.reports)
+           first-failure:map (first first-report.failures)]
+       [choice.ok choice.index choice.calls first-failure.why]))

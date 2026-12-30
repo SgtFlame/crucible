@@ -1,0 +1,14 @@
+; => 3628800
+; A function that calls itself, and a pipe.
+(module examples.factorial)
+
+(def fact:function
+  (fn int64 [n:int64]
+    (if (<= n 1)
+      1
+      (* n (fact (- n 1))))))
+
+(def double:function (fn int64 [n:int64] (* n 2)))
+
+; 5, doubled to 10, then its factorial.
+(run (pipe 5 double fact))

@@ -1,0 +1,10 @@
+; => (def area:flow (flow { :inputs [w:int64 h:int64] :graph (mul w h) :outputs [:area:int64 (:graph)] }))
+; A program can read its own definitions as data.
+(module examples.introspection)
+
+(def area:flow (flow {
+  :inputs  [w:int64 h:int64]
+  :graph   (mul w h)
+  :outputs [:area:int64 (:graph)] }))
+
+(run (get-definition "area"))

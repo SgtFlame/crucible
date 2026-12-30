@@ -1,0 +1,9 @@
+; => [false [["div" [10 0]] ["share" [10 0]]]]
+; Debugging as data: run something that fails, then ask the trace where.
+(module examples.debug)
+
+(def share:function (fn int64 [total:int64 people:int64] (div total people)))
+
+(run (let [t:map       (trace-run (add (share 10 2) (share 10 0)))
+           failed:list (filter (fn bool [step:map] (not step.ok)) t.steps)]
+       [t.ok (map (fn list [step:map] [step.call step.args]) failed)]))

@@ -1,0 +1,20 @@
+; => { :before 100.000000 :after 75.500000 :account (Account "a1" "Tony" 75.500000) }
+; The Account type from chapter 12 of the paper. An action never changes the
+; account it runs on: it gives back a new one, so the old state stays.
+(module examples.account)
+
+(def Account:type
+  (type [id:string name:string balance:float64]
+    (action post-debit [amount:float64]
+      (if (and (> amount 0) (>= .balance amount))
+        (set .balance (- .balance amount))
+        (error "Invalid debit amount or insufficient funds.")))
+    (action post-credit [amount:float64]
+      (if (> amount 0)
+        (set .balance (+ .balance amount))
+        (error "Invalid credit amount.")))))
+
+(run (let [opened:Account (Account "a1" "Tony" 100)
+           debited:Account (opened.post-debit 30)
+           closing:Account (debited.post-credit 5.5)]
+       { :before opened.balance :after closing.balance :account closing }))
