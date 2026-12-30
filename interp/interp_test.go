@@ -276,13 +276,13 @@ func TestCheckPasses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `{ :ok true :examples 2 :generated 25 :failed 0 :calls 4 :failures [] }`; v.String() != want {
+	if want := `{ :ok true :examples 2 :generated 25 :skipped 0 :failed 0 :calls 4 :failures [] }`; v.String() != want {
 		t.Errorf("got  %s\nwant %s", v, want)
 	}
 	// A built-in is a candidate too, and the report is the same every time.
 	for i := 0; i < 3; i++ {
 		v, err := run(t, New(), sortedContract+`(run (check sorted sort))`)
-		if err != nil || v.String() != `{ :ok true :examples 2 :generated 25 :failed 0 :calls 2 :failures [] }` {
+		if err != nil || v.String() != `{ :ok true :examples 2 :generated 25 :skipped 0 :failed 0 :calls 2 :failures [] }` {
 			t.Errorf("run %d: %v, %v", i, v, err)
 		}
 	}
@@ -351,7 +351,7 @@ func TestContractWithoutProperties(t *testing.T) {
 	v, err := run(t, New(), `(module m)
 (def c:contract (contract { :inputs [a:int64 b:int64] :output r:int64 :examples [{ :a 1 :b 2 :r 3 }] }))
 (run (check c add))`)
-	if err != nil || v.String() != `{ :ok true :examples 1 :generated 0 :failed 0 :calls 1 :failures [] }` {
+	if err != nil || v.String() != `{ :ok true :examples 1 :generated 0 :skipped 0 :failed 0 :calls 1 :failures [] }` {
 		t.Errorf("got %v, %v", v, err)
 	}
 	// Properties over inputs declared any cannot be given made-up inputs.
@@ -414,10 +414,16 @@ func TestGenerate(t *testing.T) {
 		return forms[0].(*form.Symbol).Type
 	}
 	in := New()
+	if _, err := run(t, in, `(module m)
+(def Point:type (type [x:int32 y:int32]))
+(def Line:type (type [from:Point to:Point label:string tags:list[keyword]]))
+(def Odd:type (type [f:function]))`); err != nil {
+		t.Fatal(err)
+	}
 	rng := rand.New(rand.NewSource(7))
-	for _, name := range []string{"int64", "int32", "int", "float64", "bool", "string", "list[int64]", "list[list[string]]"} {
+	for _, name := range []string{"int64", "int32", "int", "float64", "bool", "string", "keyword", "map", "list[int64]", "list[list[string]]", "list[map]", "Point", "Line", "list[Line]"} {
 		for i := 0; i < 200; i++ {
-			v, ok := generate(rng, typ(name))
+			v, ok := in.generate(rng, typ(name), 0)
 			if !ok {
 				t.Fatalf("cannot generate a %s", name)
 			}
@@ -426,12 +432,12 @@ func TestGenerate(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"any", "list", "map", "function", "P"} {
-		if v, ok := generate(rng, typ(name)); ok {
+	for _, name := range []string{"any", "list", "function", "form", "P", "Odd", "list[Odd]"} {
+		if v, ok := in.generate(rng, typ(name), 0); ok {
 			t.Errorf("generated %s for %s", value.Repr(v), name)
 		}
 	}
-	if _, ok := generate(rng, nil); ok {
+	if _, ok := in.generate(rng, nil, 0); ok {
 		t.Error("generated a value for no type")
 	}
 }
@@ -611,5 +617,76 @@ func TestEnv(t *testing.T) {
 	}
 	if _, ok := inner.Get("c"); ok {
 		t.Error("found c")
+	}
+}
+
+const positive = `(module m)
+(def root:contract (contract {
+  :inputs     [n:float64]
+  :output     r:float64
+  :requires   [(ge n 0.0)]
+  :examples   [{ :n 4.0 :r 2.0 }]
+  :properties [(lt (sub (mul r r) n) 0.001) (gt (sub (mul r r) n) -0.001)] }))
+`
+
+// What a contract requires keeps made-up inputs it does not accept away
+// from the candidate: sqrt is never handed a negative number.
+func TestRequiresTurnsInputsDown(t *testing.T) {
+	v, err := run(t, New(), positive+`(run (check root sqrt))`)
+	if err != nil || v.String() != `{ :ok true :examples 1 :generated 25 :skipped 0 :failed 0 :calls 1 :failures [] }` {
+		t.Errorf("got %v, %v", v, err)
+	}
+	// Without it the same candidate fails on the first negative number.
+	without := strings.Replace(positive, ":requires   [(ge n 0.0)]", "", 1)
+	v, err = run(t, New(), without+`(run (get (check root sqrt) :ok))`)
+	if err != nil || v.String() != "false" {
+		t.Errorf("without :requires: %v, %v", v, err)
+	}
+}
+
+func TestRequiresThatFewInputsMeet(t *testing.T) {
+	// Nothing made up is ever greater than a thousand: every one is skipped,
+	// and the report says so.
+	v, err := run(t, New(), `(module m)
+(def big:contract (contract { :inputs [n:int64] :output r:int64 :requires [(gt n 1000)] :examples [{ :n 2000 :r 2001 }] :properties [(gt r n)] }))
+(def inc:function (fn int64 [n:int64] (add n 1)))
+(run (let [r:map (check big inc)] [r.ok r.generated r.skipped]))`)
+	if err != nil || v.String() != "[true 0 25]" {
+		t.Errorf("got %v, %v", v, err)
+	}
+	// A requirement that fails on an input turns that input down.
+	v, err = run(t, New(), `(module m)
+(def c:contract (contract { :inputs [n:int64] :output r:int64 :requires [(gt (div 100 n) 1)] :properties [(eq r n)] }))
+(def same:function (fn int64 [n:int64] n))
+(run (let [r:map (check c same)] [r.ok (gt r.generated 0)]))`)
+	if err != nil || v.String() != "[true true]" {
+		t.Errorf("got %v, %v", v, err)
+	}
+}
+
+func TestRequiresMistakes(t *testing.T) {
+	for src, say := range map[string]string{
+		`(def c:contract (contract { :inputs [n:int64] :output r:int64 :requires [(gt n 0)] :examples [{ :n -1 :r 1 }] }))`:  "example 1 does not meet what the contract requires: (gt n 0)",
+		`(def c:contract (contract { :inputs [n:int64] :output r:int64 :requires [(gt r 0)] }))`:                             "r is not defined",
+		`(def c:contract (contract { :inputs [n:int64] :output r:int64 :requires [(gt n "a")] :examples [{ :n 1 :r 1 }] }))`: "gt",
+	} {
+		if _, err := run(t, New(), "(module m) "+src); err == nil || !strings.Contains(err.Error(), say) {
+			t.Errorf("%s\n got %v, want it to say %q", src, err, say)
+		}
+	}
+}
+
+// Properties are tried on made-up records and maps.
+func TestGeneratedRecordsAndMaps(t *testing.T) {
+	v, err := run(t, New(), `(module m)
+(def Point:type (type [x:int32 y:int32]))
+(def sum:contract (contract { :inputs [p:Point] :output r:int64 :properties [(eq r (add p.x p.y))] }))
+(def right:function (fn int64 [p:Point] (add p.x p.y)))
+(def wrong:function (fn int64 [p:Point] p.x))
+(def size:contract (contract { :inputs [m:map] :output r:int64 :properties [(eq r (len (keys m)))] }))
+(def count:function (fn int64 [m:map] (len m)))
+(run [(get (check sum right) :generated) (get (check sum right) :ok) (get (check sum wrong) :ok) (get (check size count) :generated) (get (check size count) :ok)])`)
+	if err != nil || v.String() != "[25 true false 25 true]" {
+		t.Errorf("got %v, %v", v, err)
 	}
 }

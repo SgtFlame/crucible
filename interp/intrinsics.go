@@ -2,8 +2,10 @@ package interp
 
 import (
 	"sort"
+	"strings"
 
 	"github.com/SgtFlame/crucible/ast"
+	"github.com/SgtFlame/crucible/builtins"
 	"github.com/SgtFlame/crucible/form"
 	"github.com/SgtFlame/crucible/value"
 )
@@ -25,7 +27,114 @@ func init() {
 		"eval":             evalCode,
 		"check":            checkContract,
 		"choose":           chooseCandidate,
+		"describe":         describe,
 	}
+}
+
+// intrinsicDocs describes the functions above, in the short form
+// value.ParseDoc reads.
+var intrinsicDocs = map[string]string{
+	"map":              "f:function list:list -> list | The list of f applied to each item.",
+	"filter":           "f:function list:list -> list | The items for which f gives true.",
+	"reduce":           "f:function start:any list:list -> any | One value from a list: f is given the result so far and each item in turn.",
+	"apply":            "f:function arguments:list -> any | Calls f with the items of a list as its arguments.",
+	"get-definition":   "name:any -> form | The code of a definition, by its name as a string or as quoted code.",
+	"list-definitions": "-> list | The names the program has defined, in order.",
+	"eval":             "code:form -> any | Runs a piece of code. It sees the program's definitions, and not the names around the call.",
+	"check":            "contract:contract candidate:function -> map | Tries a function or a flow against a contract and reports what passed and what failed.",
+	"choose":           "contract:contract candidates:list -> map | Checks each candidate and picks the passing one that is best by the contract's objective.",
+	"describe":         "of:any -> map | What a function, a flow, a type or a contract takes and gives. A string names a definition or a built-in.",
+}
+
+// Docs lists a description of every function a program starts with,
+// built-in or not, sorted by name. An operator such as + is listed under
+// its word, add, with the operator among its other names.
+func Docs() []value.Doc {
+	var out []value.Doc
+	seen := map[string]bool{}
+	for _, b := range builtins.All() {
+		if !seen[b.Name] {
+			seen[b.Name] = true
+			out = append(out, b.Doc)
+		}
+	}
+	for name := range intrinsics {
+		out = append(out, intrinsicDoc(name))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func intrinsicDoc(name string) value.Doc {
+	d, err := value.ParseDoc(name, intrinsicDocs[name])
+	if err != nil {
+		panic(err) // a mistake in intrinsicDocs, caught by any test
+	}
+	return d
+}
+
+func typeName(t *form.Type) string {
+	if t == nil {
+		return "any"
+	}
+	return t.String()
+}
+
+func paramDocs(ps []ast.Param) []value.DocParam {
+	out := make([]value.DocParam, len(ps))
+	for i, p := range ps {
+		out[i] = value.DocParam{Name: p.Name, Type: typeName(p.Type)}
+	}
+	return out
+}
+
+// docOf describes anything that can be called, and a contract.
+func (in *Interp) docOf(v value.Value) (value.Doc, bool) {
+	switch f := v.(type) {
+	case *value.Builtin:
+		return f.Doc, true
+	case *intrinsic:
+		return intrinsicDoc(f.name), true
+	case *Closure:
+		return value.Doc{Name: f.callName(), Summary: "A function of the program.", Params: paramDocs(f.fn.Params), Result: typeName(f.fn.Return)}, true
+	case *Flow:
+		outs := make([]string, len(f.decl.Outputs))
+		for i, o := range f.decl.Outputs {
+			outs[i] = ":" + o.Name + ":" + typeName(o.Type)
+		}
+		return value.Doc{Name: f.callName(), Summary: "A flow of the program. It is called with one map of its inputs and gives a map of its outputs: " + strings.Join(outs, " ") + ".", Params: paramDocs(f.decl.Inputs), Result: "map"}, true
+	case *TypeDef:
+		ps := make([]value.DocParam, len(f.fields))
+		for i, fd := range f.fields {
+			ps[i] = value.DocParam{Name: fd.Name, Type: typeName(fd.Type)}
+		}
+		return value.Doc{Name: f.name, Summary: "A type of the program. Calling it makes a record.", Params: ps, Result: f.name}, true
+	case *boundAction:
+		return value.Doc{Name: f.callName(), Summary: "An action of the type " + f.td.name + ". It gives back a new record.", Params: paramDocs(f.action.Params), Result: f.td.name}, true
+	case *Contract:
+		return value.Doc{Name: f.name, Summary: "A contract of the program: what a function must take and give to meet it.", Params: paramDocs(f.decl.Inputs), Result: typeName(f.decl.Output.Type)}, true
+	}
+	return value.Doc{}, false
+}
+
+// describe is (describe f): a map of what f takes and gives.
+func describe(in *Interp, pos form.Pos, args []value.Value) (value.Value, error) {
+	if err := arity(pos, "describe", 1, len(args)); err != nil {
+		return nil, err
+	}
+	v := args[0]
+	if s, ok := v.(value.String); ok {
+		found, ok := in.globals.Get(string(s))
+		if !ok {
+			return nil, form.Errorf(pos, "describe: %s is not defined", string(s))
+		}
+		v = found
+	}
+	d, ok := in.docOf(v)
+	if !ok {
+		return nil, form.Errorf(pos, "describe takes something that can be called, a contract or a name, and was given %s (%s)", value.Repr(v), v.Type())
+	}
+	return d.Map(), nil
 }
 
 func items(pos form.Pos, what string, v value.Value) ([]value.Value, error) {
@@ -240,13 +349,16 @@ func setOutcome(m *value.Map, out value.Value, err error) {
 // traceRun evaluates an expression and returns a map of what happened:
 // :ok, :result, :error and :steps, one step for each call in the order they
 // finished. A failure is reported in the map, not raised.
-func (in *Interp) traceRun(e *ast.TraceRun, env *Env) value.Value {
+func (in *Interp) traceRun(e *ast.TraceRun, env *Env) (value.Value, error) {
 	rec := &recording{base: in.depth}
 	in.records = append(in.records, rec)
 	out, err := in.eval(e.Expr, env)
 	in.records = in.records[:len(in.records)-1]
+	if in.halted != nil {
+		return nil, in.halted
+	}
 	m := value.NewMap()
 	setOutcome(m, out, err)
 	m.Set("steps", &value.List{Items: rec.steps})
-	return m
+	return m, nil
 }

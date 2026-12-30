@@ -144,3 +144,59 @@ func TestOperatorsAreWords(t *testing.T) {
 		}
 	}
 }
+
+// Every built-in says what it does, what it takes and what it gives.
+func TestEveryBuiltinIsDescribed(t *testing.T) {
+	seen := map[string]bool{}
+	for name, b := range All() {
+		d := b.Doc
+		seen[b.Name] = true
+		if d.Name != b.Name || d.Summary == "" {
+			t.Errorf("%s has no description in docs.go", name)
+			continue
+		}
+		if !strings.HasSuffix(d.Summary, ".") {
+			t.Errorf("%s: the summary does not end in a full stop: %q", name, d.Summary)
+		}
+		if d.Result == "" {
+			t.Errorf("%s: no result type", name)
+		}
+		for _, p := range d.Params {
+			if p.Name == "" || p.Type == "" {
+				t.Errorf("%s: a parameter without a name or a type: %+v", name, p)
+			}
+		}
+		// A function that takes a fixed number of arguments refuses one more.
+		if !d.More {
+			args := make([]value.Value, len(d.Params)+1)
+			for i := range args {
+				args[i] = value.Int(1)
+			}
+			if _, err := b.Fn(args); err == nil {
+				t.Errorf("%s is described with %d parameters and accepted %d", name, len(d.Params), len(args))
+			}
+		}
+	}
+	for name := range docs {
+		if !seen[name] {
+			t.Errorf("docs.go describes %s, which is not a built-in's first name", name)
+		}
+	}
+}
+
+func TestSignature(t *testing.T) {
+	all := All()
+	for name, want := range map[string]string{
+		"nth":    "(nth list:list index:int64) -> any",
+		"get":    "(get map:map key:any [fallback:any]) -> any",
+		"append": "(append list:list item:any ...) -> list",
+		"+":      "(add a:number b:number) -> number",
+	} {
+		if got := all[name].Doc.Signature(); got != want {
+			t.Errorf("%s: %s, want %s", name, got, want)
+		}
+	}
+	if a := all["add"].Doc.Aliases; len(a) != 1 || a[0] != "+" {
+		t.Errorf("add's other names: %v", a)
+	}
+}

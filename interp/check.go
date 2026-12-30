@@ -11,7 +11,19 @@ import (
 // type that nothing defines, a name defined twice, or a form used where it
 // has no meaning (set outside an action, a type with no name).
 func (in *Interp) Check(m *ast.Module) error {
-	c := &checker{in: in, types: map[string]bool{}}
+	errs := in.check1(m, false)
+	if len(errs) == 0 {
+		return nil
+	}
+	return errs[0]
+}
+
+// CheckAll is Check, going on after a mistake: it reports every name and
+// type that nothing defines, and the first other mistake of each statement.
+func (in *Interp) CheckAll(m *ast.Module) []error { return in.check1(m, true) }
+
+func (in *Interp) check1(m *ast.Module, all bool) []error {
+	c := &checker{in: in, types: map[string]bool{}, all: all}
 	top := &scope{names: map[string]bool{}}
 	for name := range in.globals.vars {
 		top.names[name] = true
@@ -33,7 +45,11 @@ func (in *Interp) Check(m *ast.Module) error {
 			continue
 		}
 		if defined[d.Name] {
-			return form.Errorf(d.Pos, "%s is already defined", d.Name)
+			c.errs = append(c.errs, form.Errorf(d.Pos, "%s is already defined", d.Name))
+			if !all {
+				return c.errs
+			}
+			continue
 		}
 		defined[d.Name] = true
 		top.names[d.Name] = true
@@ -46,7 +62,7 @@ func (in *Interp) Check(m *ast.Module) error {
 		switch s := s.(type) {
 		case *ast.Def:
 			if err = c.typ(s.Pos, s.Type); err != nil {
-				return err
+				break
 			}
 			if decl, ok := s.Value.(*ast.TypeDecl); ok {
 				err = c.typeDecl(decl, top)
@@ -61,15 +77,30 @@ func (in *Interp) Check(m *ast.Module) error {
 			}
 		}
 		if err != nil {
-			return err
+			c.errs = append(c.errs, err)
+			if !all {
+				return c.errs
+			}
 		}
 	}
-	return nil
+	return c.errs
 }
 
 type checker struct {
 	in    *Interp
 	types map[string]bool
+	all   bool    // go on after a name or a type that nothing defines
+	errs  []error // what was found so far
+}
+
+// missing reports a name or a type that nothing defines. When every
+// mistake is wanted it is noted and the check goes on.
+func (c *checker) missing(err error) error {
+	if c.all {
+		c.errs = append(c.errs, err)
+		return nil
+	}
+	return err
 }
 
 // scope is the set of names visible at one point of the program.
@@ -105,7 +136,7 @@ func (c *checker) typ(pos form.Pos, t *form.Type) error {
 		return nil
 	}
 	if !builtinTypes[t.Name] && !c.types[t.Name] {
-		return form.Errorf(pos, "%s is not a type", t.Name)
+		return c.missing(form.Errorf(pos, "%s is not a type", t.Name))
 	}
 	for _, p := range t.Params {
 		if err := c.typ(pos, p); err != nil {
@@ -175,7 +206,7 @@ func (c *checker) expr(e ast.Expr, s *scope) error {
 		}
 		base, _, _ := strings.Cut(e.Name, ".")
 		if !s.has(base) {
-			return form.Errorf(e.Pos, "%s is not defined", base)
+			return c.missing(form.Errorf(e.Pos, "%s is not defined", base))
 		}
 		return nil
 	case *ast.Ref:
@@ -255,6 +286,12 @@ func (c *checker) expr(e ast.Expr, s *scope) error {
 		}
 		if err := c.typ(e.Output.Pos, e.Output.Type); err != nil {
 			return err
+		}
+		// What the contract requires is said of its inputs alone.
+		for _, cond := range e.Requires {
+			if err := c.expr(cond.Expr, inner); err != nil {
+				return err
+			}
 		}
 		inner.names[e.Output.Name] = true
 		if e.Examples != nil {

@@ -37,6 +37,14 @@ func (r registry) def(fn func([]value.Value) (value.Value, error), names ...stri
 		}
 		return v, nil
 	}}
+	if text, ok := docs[name]; ok {
+		d, err := value.ParseDoc(name, text)
+		if err != nil {
+			panic(err) // a mistake in docs.go, caught by any test
+		}
+		d.Aliases = names[1:]
+		b.Doc = d
+	}
 	for _, n := range names {
 		r[n] = b
 	}

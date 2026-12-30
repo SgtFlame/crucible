@@ -72,9 +72,36 @@ func (in *Interp) contract(decl *ast.Contract, env *Env) (value.Value, error) {
 		if len(m.Keys()) != len(decl.Inputs)+1 {
 			return nil, form.Errorf(decl.Examples.At(), "example %d has a key the contract does not declare", i+1)
 		}
+		if broken, err := in.unmet(c, ex.inputs); err != nil {
+			return nil, err
+		} else if broken != "" {
+			return nil, form.Errorf(decl.Examples.At(), "example %d does not meet what the contract requires: %s", i+1, broken)
+		}
 		c.examples = append(c.examples, ex)
 	}
 	return c, nil
+}
+
+// unmet gives the first of the contract's requirements that the inputs do
+// not meet, as it is written, or "" when they meet them all.
+func (in *Interp) unmet(c *Contract, inputs []value.Value) (string, error) {
+	if len(c.decl.Requires) == 0 {
+		return "", nil
+	}
+	scope := NewEnv(c.env)
+	for i, p := range c.decl.Inputs {
+		scope.Set(p.Name, inputs[i])
+	}
+	for _, cond := range c.decl.Requires {
+		v, err := in.eval(cond.Expr, scope)
+		if err != nil {
+			return "", err
+		}
+		if v != value.Bool(true) {
+			return cond.Source.String(), nil
+		}
+	}
+	return "", nil
 }
 
 func itoa(n int) string { return value.Int(n).String() }
@@ -83,6 +110,10 @@ func itoa(n int) string { return value.Int(n).String() }
 // properties. They are the same on every run.
 const generatedCases = 25
 
+// generateTries is how often an input is made again when what the contract
+// requires turns one down.
+const generateTries = 20
+
 // checkContract is (check contract candidate). It runs the candidate on
 // every example, and on made-up inputs when the contract has properties,
 // and returns a report:
@@ -90,6 +121,7 @@ const generatedCases = 25
 //	:ok        whether every case passed
 //	:examples  how many examples were run
 //	:generated how many made-up inputs were run
+//	:skipped   how many more were wanted, and could not be made to meet what the contract requires
 //	:failed    how many cases failed
 //	:calls     the calls the candidate made over all the examples
 //	:failures  one map for each failed case
@@ -116,20 +148,34 @@ func (in *Interp) check(pos form.Pos, c *Contract, candidate value.Value) (*valu
 		expected := ex.expected
 		n, failed := in.runCase(pos, c, candidate, "example "+itoa(i+1), ex.inputs, &expected, true)
 		calls += n
+		if in.halted != nil {
+			return nil, in.halted
+		}
 		if failed != nil {
 			failures.Items = append(failures.Items, failed)
 		}
 	}
-	generated := 0
+	generated, skipped := 0, 0
 	if len(c.decl.Properties) > 0 {
 		rng := rand.New(rand.NewSource(1))
 		for i := 0; i < generatedCases; i++ {
-			inputs, ok := c.generate(rng)
+			inputs, ok, err := in.generateFor(c, rng)
+			if err != nil {
+				return nil, err
+			}
+			if inputs == nil && !ok {
+				break // a type no input can be made for
+			}
 			if !ok {
-				break
+				skipped++
+				continue
 			}
 			generated++
-			if _, failed := in.runCase(pos, c, candidate, "generated input "+itoa(i+1), inputs, nil, false); failed != nil {
+			_, failed := in.runCase(pos, c, candidate, "generated input "+itoa(generated), inputs, nil, false)
+			if in.halted != nil {
+				return nil, in.halted
+			}
+			if failed != nil {
 				failures.Items = append(failures.Items, failed)
 			}
 		}
@@ -138,6 +184,7 @@ func (in *Interp) check(pos form.Pos, c *Contract, candidate value.Value) (*valu
 	report.Set("ok", value.Bool(len(failures.Items) == 0))
 	report.Set("examples", value.Int(len(c.examples)))
 	report.Set("generated", value.Int(generated))
+	report.Set("skipped", value.Int(skipped))
 	report.Set("failed", value.Int(len(failures.Items)))
 	report.Set("calls", value.Int(calls))
 	report.Set("failures", failures)
@@ -226,22 +273,45 @@ func unplaced(err error) string {
 	return err.Error()
 }
 
-// generate makes up one set of inputs from the contract's declared types.
-// It reports false when an input's type is one it cannot make values of.
-func (c *Contract) generate(rng *rand.Rand) ([]value.Value, bool) {
-	out := make([]value.Value, len(c.decl.Inputs))
-	for i, p := range c.decl.Inputs {
-		v, ok := generate(rng, p.Type)
-		if !ok {
-			return nil, false
+// generateFor makes one set of inputs the contract accepts. ok is false
+// with nil inputs when one of the types cannot be made up at all, and false
+// with inputs when every try was turned down by what the contract requires.
+func (in *Interp) generateFor(c *Contract, rng *rand.Rand) (inputs []value.Value, ok bool, err error) {
+	for try := 0; try < generateTries; try++ {
+		inputs = make([]value.Value, len(c.decl.Inputs))
+		for i, p := range c.decl.Inputs {
+			v, made := in.generate(rng, p.Type, 0)
+			if !made {
+				return nil, false, nil
+			}
+			inputs[i] = v
 		}
-		out[i] = v
+		broken, err := in.unmet(c, inputs)
+		if in.halted != nil {
+			return nil, false, in.halted
+		}
+		// A requirement that fails on an input, such as a division by a
+		// made-up zero, turns that input down like one that is false.
+		if err == nil && broken == "" {
+			return inputs, true, nil
+		}
 	}
-	return out, true
+	return inputs, false, nil
 }
 
-func generate(rng *rand.Rand, t *form.Type) (value.Value, bool) {
-	if t == nil {
+// canGenerate reports whether a value of a type can be made up.
+func (in *Interp) canGenerate(t *form.Type, depth int) bool {
+	_, ok := in.generate(rand.New(rand.NewSource(0)), t, depth)
+	return ok
+}
+
+// madeKeys are the keys a made-up map and a made-up keyword draw from.
+var madeKeys = []string{"a", "b", "c", "d"}
+
+// generate makes up a value of a type. It gives false for a type nothing
+// says how to fill: any, a function, code.
+func (in *Interp) generate(rng *rand.Rand, t *form.Type, depth int) (value.Value, bool) {
+	if t == nil || depth > 4 {
 		return nil, false
 	}
 	switch t.Name {
@@ -257,19 +327,52 @@ func generate(rng *rand.Rand, t *form.Type) (value.Value, bool) {
 			b[i] = byte('a' + rng.Intn(26))
 		}
 		return value.String(b), true
+	case "keyword":
+		return value.Keyword(madeKeys[rng.Intn(len(madeKeys))]), true
+	case "map":
+		// A map says nothing of what it holds: some of the fixed keys,
+		// each with a whole number or a string.
+		m := value.NewMap()
+		for _, k := range madeKeys {
+			switch rng.Intn(3) {
+			case 0:
+				m.Set(k, value.Int(rng.Intn(201)-100))
+			case 1:
+				v, _ := in.generate(rng, &form.Type{Name: "string"}, depth+1)
+				m.Set(k, v)
+			}
+		}
+		return m, true
 	case "list":
 		if len(t.Params) != 1 {
 			return nil, false
 		}
+		// An empty list would do for any type: make none where an item
+		// could not be made.
+		if !in.canGenerate(t.Params[0], depth+1) {
+			return nil, false
+		}
 		l := &value.List{}
 		for n := rng.Intn(9); n > 0; n-- {
-			v, ok := generate(rng, t.Params[0])
+			v, ok := in.generate(rng, t.Params[0], depth+1)
 			if !ok {
 				return nil, false
 			}
 			l.Items = append(l.Items, v)
 		}
 		return l, true
+	}
+	// A record: each member made up by its own type.
+	if td := in.types[t.Name]; td != nil {
+		rec := &value.Record{TypeName: td.name, Fields: td.fields, Values: make([]value.Value, len(td.fields))}
+		for i, f := range td.fields {
+			v, ok := in.generate(rng, f.Type, depth+1)
+			if !ok {
+				return nil, false
+			}
+			rec.Values[i] = v
+		}
+		return rec, true
 	}
 	return nil, false
 }

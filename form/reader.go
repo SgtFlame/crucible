@@ -28,6 +28,7 @@ type reader struct {
 	src       string
 	off       int
 	line, col int
+	keep      *File // when set, where each form and comment stands is noted here
 }
 
 func (r *reader) eof() bool { return r.off >= len(r.src) }
@@ -58,8 +59,12 @@ func (r *reader) skip() {
 		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ',':
 			r.next()
 		case c == ';':
+			start, line := r.off, r.line
 			for !r.eof() && r.peek() != '\n' {
 				r.next()
+			}
+			if r.keep != nil {
+				r.keep.Comments = append(r.keep.Comments, Comment{Start: start, End: r.off, Line: line})
 			}
 		default:
 			return
@@ -68,6 +73,15 @@ func (r *reader) skip() {
 }
 
 func (r *reader) form() (Form, error) {
+	start := r.off
+	f, err := r.form1()
+	if err == nil && r.keep != nil {
+		r.keep.spans[f] = Span{Start: start, End: r.off}
+	}
+	return f, err
+}
+
+func (r *reader) form1() (Form, error) {
 	at := r.pos()
 	switch c := r.peek(); c {
 	case '(':

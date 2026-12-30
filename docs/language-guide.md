@@ -24,7 +24,14 @@ go run ./cmd/crucible -trace examples/factorial.cru
 echo '(module demo) (run (add 1 2))' | go run ./cmd/crucible -
 ```
 
-`-trace` prints every call and its result, indented by depth, to standard error.
+`-trace` prints every call and its result, indented by depth, to standard error. The other flags:
+
+| Flag | Does |
+|---|---|
+| `-check` | Lists every mistake in the program, one to a line, without running it. |
+| `-format` | Prints the program in the standard layout, comments kept, without running it. |
+| `-steps n`, `-cells n` | Stops the run when it passes a limit (see *Limits on a run*). |
+| `-builtins` | Lists every function a program starts with, with what it takes and gives. |
 
 From Go:
 
@@ -36,6 +43,48 @@ v, err := in.Run(ctx, "demo.cru", source)           // a value.Value
 ```
 
 A mistake in a program comes back as an error that names the file, line and column, such as `ledger.cru:3:13: nope is not defined`. Names and types that nothing defines are reported before any of the program runs.
+
+### Every mistake at once
+
+`Run` stops at the first mistake. An editor wants them all:
+
+```go
+for _, p := range crucible.Check("demo.cru", source) {
+    fmt.Println(p.Line, p.Col, p.Message)
+}
+```
+
+`Check` runs nothing. It reports each statement that is not written correctly and each name and type that nothing defines, in the order they stand in the text. A text that cannot be read at all, such as one with a string never closed, gives that one problem.
+
+### Limits on a run
+
+A program that someone else wrote, or a model, is run with a budget:
+
+```go
+in := crucible.New(crucible.WithBudget(crucible.Budget{Steps: 100000, Cells: 1000000}))
+v, err := in.Run(ctx, "candidate.cru", source)
+used := in.Used()   // the steps and cells the run took
+```
+
+A **step** is one call of a function, a built-in, a flow, a type or an action; `map`, `filter` and `reduce` take one for each item. A **cell** is one item of a list, one entry of a map, one member of a record, or 64 bytes of a string, counted when the run makes it and never given back. So the same program uses the same steps and cells on every run, whatever the machine is doing.
+
+A run that passes a limit stops with an error that says which and where: `candidate.cru:4:12: the run passed its limit of 100000 steps`. Neither `trace-run` nor `check` turns that error into a result, so code under test cannot outlast its budget by wrapping itself. A context that is cancelled stops a run the same way. Calls nested more than 5,000 deep are an ordinary error with or without a budget.
+
+### Text that keeps its comments
+
+`form.Read` gives the forms and forgets the rest. A tool that changes a file a person wrote uses `form.ReadFile`, which also knows where each form and each comment stands:
+
+```go
+f, _ := form.ReadFile("demo.cru", source)
+call := f.At(12, 8)                              // the innermost form at line 12, column 8
+f2, _ := f.Replace(call, "(mul w h)")            // a new File; only that form's text differs
+f3, _ := f2.InsertAfter(f2.Form(1), "(def rate:float64 0.05)")
+text := f3.String()
+```
+
+`Replace`, `InsertAfter`, `InsertBefore` and `Remove` each give a new `File` and leave every comment, blank line and choice of layout elsewhere as it was. `Form(2, 0)` finds a form by its place (the first form inside the third top-level one), which stays good from one `File` to the next where a pointer does not, and `Path` gives a form's place.
+
+`form.Format(name, source)` is the standard layout: a form that fits in 100 columns on one line, a longer one broken after its head with each argument two spaces in, the names of a `let` and the keys of a map one to a line, blank lines kept (one at most), every comment kept. Only spaces and line breaks change, and formatting twice changes nothing more.
 
 ## Statements
 
@@ -357,6 +406,21 @@ This program reads a function's definition, builds a variant of it that adds ins
 
 `eval` sees the program's definitions and none of the names around the call, and it cannot define anything. The original `area` is untouched. Changing a definition is meant to go through a transaction, which is not built yet.
 
+### What a function takes and gives: `describe`
+
+Every function a program starts with says what it does. `(describe f)` gives that as a map, for a built-in, a function or flow of the program, a type or a contract. A string names a definition or a built-in.
+
+```lisp
+(module demo)
+(def area:function (fn int64 [w:int64 h:int64] (mul w h)))
+(run [(get (describe nth) :signature)
+      (get (describe nth) :summary)
+      (get (describe area) :signature)])
+; => ["(nth list:list index:int64) -> any" "The item at index, counting from 0." "(area w:int64 h:int64) -> int64"]
+```
+
+The map has `:name`, `:aliases` (`+` for `add`), `:summary`, `:params` (each with `:name`, `:type` and `:optional`), `:more` (whether the last parameter repeats), `:result` and `:signature`. From Go, `crucible.Builtins()` lists the same descriptions for every built-in, sorted by name: it is what an editor completes from and what a model is shown.
+
 ## Traces as data: `trace-run`
 
 `(trace-run expression)` evaluates an expression and gives back a map of what happened: `:ok`, `:result`, `:error`, and `:steps`, one step for each call in the order they finished. A step has `:call`, `:args`, `:depth`, `:ok`, `:result` and `:error`.
@@ -391,7 +455,7 @@ A contract is the definition of "done" for one piece of work, written before any
 
 (def candidate:function (fn list [int64] [l:list[int64]] (sort l)))
 (run (check sorted candidate))
-; => { :ok true :examples 2 :generated 25 :failed 0 :calls 4 :failures [] }
+; => { :ok true :examples 2 :generated 25 :skipped 0 :failed 0 :calls 4 :failures [] }
 ```
 
 | Section | Holds |
@@ -420,7 +484,7 @@ A contract is the definition of "done" for one piece of work, written before any
 ; => [false "example 1" [1 2] ["expected [1 2 3], got [1 2]" "(eq (len output) (len input)) is false" "(eq output (sort input)) is false"]]
 ```
 
-Made-up inputs catch a candidate that only knows the examples. Inputs can be made up for `int64`, `int32`, `float64`, `bool`, `string` and lists of those; a contract with other input types is checked on its examples alone, and `:generated` in the report says how many were used.
+Made-up inputs catch a candidate that only knows the examples. Inputs can be made up for `int64`, `int32`, `float64`, `bool`, `string`, `keyword`, `map` (a few of the keys `:a` to `:d`, each with a whole number or a string), a declared type (each member by its own type), and lists of any of those. A contract with an input of another type, such as `any` or `function`, is checked on its examples alone, and `:generated` in the report says how many were used. The made-up inputs are the same on every run.
 
 `(choose contract candidates)` checks a list of candidates and gives the place of the one that passes with the lowest cost:
 
@@ -440,6 +504,23 @@ Made-up inputs catch a candidate that only knows the examples. Inputs can be mad
        [choice.ok choice.index choice.calls]))
 ; => [true 2 2]
 ```
+
+A contract can say what it accepts. `:requires` holds conditions over the inputs alone. An example that breaks one is a mistake in the contract, reported where it is defined, and a made-up input that breaks one is thrown away and made again, so the candidate is never blamed for an input the contract rules out:
+
+```lisp
+(module demo)
+(def root:contract (contract {
+  :inputs     [n:float64]
+  :output     r:float64
+  :requires   [(ge n 0.0)]
+  :examples   [{ :n 4.0 :r 2.0 }]
+  :properties [(lt (sub (mul r r) n) 0.001)
+               (gt (sub (mul r r) n) -0.001)] }))
+(run (check root sqrt))
+; => { :ok true :examples 1 :generated 25 :skipped 0 :failed 0 :calls 1 :failures [] }
+```
+
+An input is made again up to twenty times. `:skipped` counts the ones that still met no requirement: when it is not 0, the properties were tried on fewer inputs than the 25 wanted, and the requirements are worth a look.
 
 A contract, a check and a trace are the verify half of the loop the paper describes: something proposes a candidate, `check` says whether it is done, and a failure's trace says where to look. The proposing half, Muse, is not built.
 
