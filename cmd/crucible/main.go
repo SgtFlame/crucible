@@ -6,6 +6,7 @@
 //	crucible -check program.cru         list every mistake, without running it
 //	crucible -format program.cru        print it in the standard layout
 //	crucible -builtins                  list the functions a program starts with
+//	crucible -worker                    answer requests on standard input, for a host
 //	echo '(module demo) (run (add 1 2))' | crucible -
 package main
 
@@ -20,6 +21,7 @@ import (
 
 	"github.com/SgtFlame/crucible"
 	"github.com/SgtFlame/crucible/form"
+	"github.com/SgtFlame/crucible/worker"
 )
 
 type options struct {
@@ -38,12 +40,27 @@ func main() {
 	flag.BoolVar(&o.builtins, "builtins", false, "list the functions every program starts with")
 	flag.Int64Var(&o.budget.Steps, "steps", 0, "stop the run after this many calls (0: no limit)")
 	flag.Int64Var(&o.budget.Cells, "cells", 0, "stop the run after it has made this many cells of memory (0: no limit)")
+	serve := flag.Bool("worker", false, "answer requests, one JSON line each, on standard input until it ends")
+	memory := flag.Int64("memory", 0, "with -worker: end the process when its heap passes this many bytes (0: no limit)")
+	timeout := flag.Duration("timeout", 0, "with -worker: the longest one request may take, such as 10s (0: no limit)")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: crucible [-trace] [-steps n] [-cells n] [-check | -format] <file | ->")
 		fmt.Fprintln(os.Stderr, "       crucible -builtins")
+		fmt.Fprintln(os.Stderr, "       crucible -worker [-memory bytes] [-timeout 10s]")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
+	if *serve {
+		if flag.NArg() != 0 {
+			flag.Usage()
+			os.Exit(2)
+		}
+		if err := worker.Serve(os.Stdin, os.Stdout, worker.Limits{Memory: *memory, Timeout: *timeout}); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	path := ""
 	switch {
 	case o.builtins && flag.NArg() == 0:

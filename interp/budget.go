@@ -81,3 +81,6 @@ func (in *Interp) made(pos form.Pos, v value.Value) error {
 	}
 	return nil
 }
+
+// Halted tells whether the last run was stopped for good at a limit.
+func (in *Interp) Halted() bool { return in.halted != nil }
