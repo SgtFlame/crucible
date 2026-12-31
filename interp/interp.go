@@ -33,6 +33,10 @@ type Interp struct {
 	budget  Budget
 	used    Usage
 	halted  error // set once the run has been stopped for good
+	// declared holds the definitions of modules that were announced with
+	// Declare and have not run yet, so a check knows their names.
+	declared      map[string]*ast.Def
+	declaredTypes map[string]bool
 }
 
 // Option changes how an Interp runs.
@@ -63,29 +67,60 @@ func New(opts ...Option) *Interp {
 // Run checks and runs a module, and returns the value of its last run
 // statement, or Nil when it has none.
 func (in *Interp) Run(ctx context.Context, m *ast.Module) (value.Value, error) {
-	if err := in.Check(m); err != nil {
-		return nil, err
+	return in.RunAll(ctx, []*ast.Module{m})
+}
+
+// Declare announces the definitions of a module that will run later, so
+// that the modules of one program may use each other's names whatever
+// their order. A name two modules define is reported when the second is
+// checked.
+func (in *Interp) Declare(m *ast.Module) {
+	if in.declared == nil {
+		in.declared, in.declaredTypes = map[string]*ast.Def{}, map[string]bool{}
 	}
+	for _, s := range m.Stmts {
+		d, ok := s.(*ast.Def)
+		if !ok {
+			continue
+		}
+		if _, taken := in.declared[d.Name]; taken {
+			continue
+		}
+		in.declared[d.Name] = d
+		if _, ok := d.Value.(*ast.TypeDecl); ok {
+			in.declaredTypes[d.Name] = true
+		}
+	}
+}
+
+// RunAll checks and runs modules in turn as one run, with one budget, and
+// returns the value of the last run statement, or Nil when there is none.
+func (in *Interp) RunAll(ctx context.Context, ms []*ast.Module) (value.Value, error) {
 	in.ctx = ctx
 	in.depth = 0
 	in.records = nil
 	in.used = Usage{}
 	in.halted = nil
 	var result value.Value = value.Nil{}
-	for _, s := range m.Stmts {
-		switch s := s.(type) {
-		case *ast.Def:
-			if err := in.define(s); err != nil {
-				return nil, err
+	for _, m := range ms {
+		if err := in.Check(m); err != nil {
+			return nil, err
+		}
+		for _, s := range m.Stmts {
+			switch s := s.(type) {
+			case *ast.Def:
+				if err := in.define(s); err != nil {
+					return nil, err
+				}
+			case *ast.Run:
+				v, err := in.eval(s.Expr, in.globals)
+				if err != nil {
+					return nil, err
+				}
+				result = v
+			case *ast.Subscribe:
+				return nil, form.Errorf(s.Pos, "subscribe needs a source of events, and none is built yet")
 			}
-		case *ast.Run:
-			v, err := in.eval(s.Expr, in.globals)
-			if err != nil {
-				return nil, err
-			}
-			result = v
-		case *ast.Subscribe:
-			return nil, form.Errorf(s.Pos, "subscribe needs a source of events, and none is built yet")
 		}
 	}
 	return result, nil

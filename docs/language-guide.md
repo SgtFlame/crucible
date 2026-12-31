@@ -32,6 +32,7 @@ echo '(module demo) (run (add 1 2))' | go run ./cmd/crucible -
 | `-format` | Prints the program in the standard layout, comments kept, without running it. |
 | `-steps n`, `-cells n` | Stops the run when it passes a limit (see *Limits on a run*). |
 | `-builtins` | Lists every function a program starts with, with what it takes and gives. |
+| `-worker` | Answers requests on standard input, for a host program. See *A worker for another program*. |
 
 From Go:
 
@@ -85,6 +86,52 @@ text := f3.String()
 `Replace`, `InsertAfter`, `InsertBefore` and `Remove` each give a new `File` and leave every comment, blank line and choice of layout elsewhere as it was. `Form(2, 0)` finds a form by its place (the first form inside the third top-level one), which stays good from one `File` to the next where a pointer does not, and `Path` gives a form's place.
 
 `form.Format(name, source)` is the standard layout: a form that fits in 100 columns on one line, a longer one broken after its head with each argument two spaces in, the names of a `let` and the keys of a map one to a line, blank lines kept (one at most), every comment kept. Only spaces and line breaks change, and formatting twice changes nothing more.
+
+### A program of several modules
+
+A program may be several modules, each its own text. Every module can use what any other defines, whatever their order, and a name may be defined only once in the whole program.
+
+```go
+in := crucible.New(crucible.WithBudget(crucible.Budget{Steps: 1_000_000}))
+p := in.Read([]crucible.Source{
+    {Name: "shapes.cru", Text: shapes},
+    {Name: "util.cru", Text: util},
+})
+for _, problem := range p.Problems {       // every mistake, nothing run
+    fmt.Println(problem)                   // util.cru:2:1: same is already defined in shapes.cru, line 4
+}
+v, err := in.RunProgram(ctx, p, "(area 2 3)")
+```
+
+`Read` checks all of them and runs nothing. `p.Definitions` lists what the program defines, with the file and line of each. `RunProgram` runs the modules in the order given as one run with one budget. Its last argument is one more expression, evaluated after everything else, whose value comes back: that is how a host calls a function of the program. Leave it empty for the value of the last `run`.
+
+The modules run in order, so a definition whose value is worked out when it is defined, such as `(def total:int64 (sum prices))`, can call only what its own module or an earlier one defines. A function's body is not run until it is called, so functions may call each other freely.
+
+### A worker for another program
+
+A host that runs code it does not trust should not run it in its own process. `crucible -worker` answers requests on standard input, one line of JSON each, with one line of JSON each on standard output, until the input ends. The host can then limit the process and end it.
+
+```
+crucible -worker -memory 268435456 -timeout 10s
+```
+
+The first line it writes is `{"crucible":1}`, the version of this protocol. Then, for each request:
+
+| `op` | The request also holds | The answer holds |
+|---|---|---|
+| `run` | `sources` (each `{name, text}`), and if wanted `call`, `steps`, `cells`, `trace` | `problems` and no run, or `ran` with `value` or `error`, and `steps`, `cells`, `trace` |
+| `check` | `sources` | `problems` and `definitions` |
+| `format` | `sources` | `formatted`, each source in the standard layout |
+| `builtins` | nothing | `builtins`, each with its summary, signature and parameters |
+
+```
+{"id":"1","op":"run","sources":[{"name":"m.cru","text":"(module m) (def inc:function (fn int64 [x:int64] (add x 1)))"}],"call":"(inc 41)","steps":100000}
+{"id":"1","definitions":[{"name":"inc","type":"function","file":"m.cru","line":1,"col":12}],"ran":true,"value":"42","steps":2}
+```
+
+Every request gets a new interpreter, so none sees what another defined. `id` comes back as it was sent. `trace` is the most bytes of trace wanted; what is beyond is dropped and `truncated` is set. An `error` has `file`, `line`, `col` and `message`, and `halted` beside it says the run was stopped at a limit of its budget or its time rather than by a mistake of its own. A line that is not a request is answered with `refused`.
+
+`-memory` ends the process, with exit code 3, when its heap passes that many bytes, and `-timeout` stops a request that takes longer and ends the process if it does not stop. A host starts a new worker after that. The Go package behind it is `worker`, whose `Serve` and `Do` a host written in Go may call instead.
 
 ## Statements
 

@@ -231,3 +231,67 @@ func TestDescribe(t *testing.T) {
 		}
 	}
 }
+
+func TestProgramOfSeveralModules(t *testing.T) {
+	in := crucible.New(crucible.WithBudget(crucible.Budget{Steps: 1000}))
+	p := in.Read([]crucible.Source{
+		{Name: "shapes.cru", Text: "(module shapes)\n(def area:function (fn int64 [w:int64 h:int64] (mul w (same h))))"},
+		{Name: "util.cru", Text: "(module util)\n(def same:function (fn int64 [x:int64] x))\n(run (area 2 3))"},
+	})
+	if len(p.Problems) != 0 {
+		t.Fatalf("%v", p.Problems)
+	}
+	if len(p.Definitions) != 2 || p.Definitions[1].Name != "same" || p.Definitions[1].File != "util.cru" || p.Definitions[1].Line != 2 {
+		t.Fatalf("%+v", p.Definitions)
+	}
+	v, err := in.RunProgram(context.Background(), p, "")
+	if err != nil || v.String() != "6" {
+		t.Fatalf("%v %v", v, err)
+	}
+	if in.Used().Steps != 3 || in.Halted() {
+		t.Fatalf("used %+v", in.Used())
+	}
+	// then is evaluated last, on a new interpreter since a program runs once
+	in = crucible.New()
+	v, err = in.RunProgram(context.Background(), in.Read([]crucible.Source{{Name: "a.cru", Text: "(module a) (def inc:function (fn int64 [x:int64] (add x 1)))"}}), "(inc 41)")
+	if err != nil || v.String() != "42" {
+		t.Fatalf("%v %v", v, err)
+	}
+}
+
+func TestProgramProblems(t *testing.T) {
+	in := crucible.New()
+	p := in.Read([]crucible.Source{
+		{Name: "a.cru", Text: "(module a)\n(def one:int64 1)\n(run (missing))"},
+		{Name: "b.cru", Text: "(module b)\n(def one:int64 2)"},
+		{Name: "c.cru", Text: "(module c"},
+	})
+	var got []string
+	for _, pr := range p.Problems {
+		got = append(got, pr.String())
+	}
+	want := []string{
+		"a.cru:3:7: missing is not defined",
+		"b.cru:2:1: one is already defined in a.cru, line 2",
+		"c.cru:1:1: \"(\" is never closed: expected \")\" before the end",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("got\n%s", strings.Join(got, "\n"))
+	}
+	if _, err := in.RunProgram(context.Background(), p, ""); err == nil || !strings.Contains(err.Error(), "missing is not defined") {
+		t.Fatalf("a program with problems ran: %v", err)
+	}
+	// A definition worked out when it is defined can call only what is
+	// defined by then: the modules run in the order given
+	in = crucible.New()
+	p = in.Read([]crucible.Source{
+		{Name: "a.cru", Text: "(module a)\n(def x:int64 (later 1))"},
+		{Name: "b.cru", Text: "(module b)\n(def later:function (fn int64 [n:int64] n))"},
+	})
+	if len(p.Problems) != 0 {
+		t.Fatalf("%v", p.Problems)
+	}
+	if _, err := in.RunProgram(context.Background(), p, ""); err == nil || !strings.Contains(err.Error(), "a.cru:2") {
+		t.Fatalf("%v", err)
+	}
+}

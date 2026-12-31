@@ -31,10 +31,22 @@ func (in *Interp) check1(m *ast.Module, all bool) []error {
 	// A module may take a built-in's name for its own definition, so adding
 	// a built-in never breaks a program. It may not define a name twice.
 	defined := map[string]bool{}
+	elsewhere := map[string]*ast.Def{} // defined by another module of the program
 	for name := range in.sources {
 		defined[name] = true
 	}
 	for name := range in.types {
+		c.types[name] = true
+	}
+	// What another module of the same program will define
+	for name, d := range in.declared {
+		top.names[name] = true
+		if !owns(m, d) {
+			defined[name] = true
+			elsewhere[name] = d
+		}
+	}
+	for name := range in.declaredTypes {
 		c.types[name] = true
 	}
 	// Every definition of the module is visible to all of it, so a function
@@ -45,7 +57,11 @@ func (in *Interp) check1(m *ast.Module, all bool) []error {
 			continue
 		}
 		if defined[d.Name] {
-			c.errs = append(c.errs, form.Errorf(d.Pos, "%s is already defined", d.Name))
+			if o := elsewhere[d.Name]; o != nil {
+				c.errs = append(c.errs, form.Errorf(d.Pos, "%s is already defined in %s, line %d", d.Name, o.Pos.File, o.Pos.Line))
+			} else {
+				c.errs = append(c.errs, form.Errorf(d.Pos, "%s is already defined", d.Name))
+			}
 			if !all {
 				return c.errs
 			}
@@ -84,6 +100,16 @@ func (in *Interp) check1(m *ast.Module, all bool) []error {
 		}
 	}
 	return c.errs
+}
+
+// owns tells whether d is a statement of m.
+func owns(m *ast.Module, d *ast.Def) bool {
+	for _, s := range m.Stmts {
+		if s == ast.Stmt(d) {
+			return true
+		}
+	}
+	return false
 }
 
 type checker struct {
