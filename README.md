@@ -59,3 +59,7 @@ To add a built-in function, write it in `builtins/`, list it in `All`, and descr
 | Keystone | the architecture that joins the two engines |
 | Muse | the neural ideation engine (System 1) |
 | Crucible | the symbolic synthesis engine and its language (System 2) |
+
+## License
+
+Copyright 2026 Tony Richards. Crucible, its documentation included, is licensed under the [Apache License, Version 2.0](LICENSE).
